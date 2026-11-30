@@ -3,6 +3,7 @@ import { FxText } from "../components/FxText.jsx";
 import { IconClose } from "../components/Icons.jsx";
 import { Portrait } from "../components/Portrait.jsx";
 import { apiFetch, photoUrl } from "../lib/api.js";
+import { PRESETS } from "../lib/presets.js";
 import { haptic, sfx } from "../lib/sfx.js";
 
 // Captured photo (sent to the portrait generator, kept as a fallback) and
@@ -27,13 +28,13 @@ function cropToJpeg(source, w, h, mirror, outW = CAPTURE_W, outH = CAPTURE_H, qu
   return canvas.toDataURL("image/jpeg", quality);
 }
 
-/** Fit the square arcade portrait into the 4:5 card frame (centre crop). */
-function cardFromPortrait(dataUrl) {
+/** Fit an arcade portrait (generated or preset) into the 4:5 card frame (centre crop). */
+function cardFromPortrait(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(cropToJpeg(img, img.naturalWidth, img.naturalHeight, false, CARD_W, CARD_H, 0.88));
     img.onerror = () => reject(new Error("Couldn't read the generated portrait."));
-    img.src = dataUrl;
+    img.src = src;
   });
 }
 
@@ -55,7 +56,8 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   const [gen, setGen] = useState("idle"); // idle | working | done | failed
   const [genError, setGenError] = useState("");
   const [cam, setCam] = useState("off"); // off | starting | live | blocked | unsupported
-  const [facing, setFacing] = useState("user");
+  const [picking, setPicking] = useState(false); // the preset grid is open
+  const [presetId, setPresetId] = useState(null); // which preset `shot` came from, if any
   const [flash, setFlash] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -75,7 +77,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
     if (videoRef.current) videoRef.current.srcObject = null;
   }, []);
 
-  const start = useCallback(async (face) => {
+  const start = useCallback(async () => {
     setError("");
     if (!navigator.mediaDevices?.getUserMedia) { setCam("unsupported"); return; }
     setCam("starting");
@@ -84,7 +86,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: face, width: { ideal: 1080 }, height: { ideal: 1350 } },
+        video: { facingMode: "user", width: { ideal: 1080 }, height: { ideal: 1350 } },
       });
       // Closed, snapped or restarted while the permission prompt was up: release it.
       if (request !== requestRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -102,19 +104,23 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   }, [stop]);
 
   useEffect(() => {
-    if (!isEdit) start("user");
+    if (!isEdit) start();
     return stop;
   }, [isEdit, start, stop]);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (picking) setPicking(false);
+      else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, picking]);
 
-  const afterShot = () => {
+  const afterShot = (sound = sfx.shutter) => {
     setFlash((f) => f + 1);
-    sfx.shutter();
+    sound();
     haptic(20);
     stop();
     setCam("off");
@@ -144,6 +150,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   };
 
   const captured = (photo) => {
+    setPresetId(null);
     setRaw(photo);
     setShot(photo);
     afterShot();
@@ -153,7 +160,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   const snap = () => {
     const v = videoRef.current;
     if (!v?.videoWidth) return;
-    captured(cropToJpeg(v, v.videoWidth, v.videoHeight, facing === "user"));
+    captured(cropToJpeg(v, v.videoWidth, v.videoHeight, true));
   };
 
   const onFile = async (e) => {
@@ -175,14 +182,36 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
     setGenError("");
     setRaw(null);
     setShot(null);
-    start(facing);
+    setPresetId(null);
+    start();
   };
 
-  const flip = () => {
-    const next = facing === "user" ? "environment" : "user";
-    setFacing(next);
-    start(next);
+  /** Use a ready-made portrait as-is: no generator, so it's done at once. */
+  const pickPreset = async (preset) => {
+    setPicking(false);
+    setError("");
+    try {
+      const card = await cardFromPortrait(preset.src);
+      genRef.current++; // drop any portrait still generating from an earlier photo
+      setGen("idle");
+      setGenError("");
+      setRaw(null);
+      setShot(card);
+      setPresetId(preset.id);
+      afterShot(() => sfx.select(1));
+    } catch {
+      setError("Couldn't load that fighter. Try another one.");
+      sfx.deny();
+    }
   };
+
+  const pickButton = (
+    <button type="button" onClick={() => { sfx.move(); setPicking(true); }} aria-label="Pick a ready-made fighter" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/50 active:scale-95">
+      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0116 0" />
+      </svg>
+    </button>
+  );
 
   const submit = async (e) => {
     e.preventDefault();
@@ -251,7 +280,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
               playsInline
               muted
               autoPlay
-              className={`absolute inset-0 h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""} ${live && !shot ? "" : "invisible"}`}
+              className={`absolute inset-0 h-full w-full -scale-x-100 object-cover ${live && !shot ? "" : "invisible"}`}
             />
             {shot ? (
               <img src={shot} alt="Fighter portrait" className={`absolute inset-0 h-full w-full object-cover ${gen === "working" ? "grayscale" : ""}`} />
@@ -296,14 +325,10 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
         </div>
 
         {/* Camera controls */}
-        <div className="mt-6 flex items-center justify-center gap-5">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-5">
           {live && !shot ? (
             <>
-              <button type="button" onClick={flip} aria-label="Switch camera" className="flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/50 active:scale-95">
-                <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3 7h3l2-3h8l2 3h3v12H3z" /><path d="M9 13a3 3 0 015.2-2M15 13a3 3 0 01-5.2 2" /><path d="M14 9.5V11h-1.5M10 16.5V15h1.5" />
-                </svg>
-              </button>
+              {pickButton}
               <button type="button" onClick={snap} disabled={cam !== "live"} aria-label="Take photo" className="flex h-[78px] w-[78px] items-center justify-center rounded-full border-4 border-white bg-[var(--p2)] shadow-[0_0_0_4px_#000,0_0_30px_rgba(255,46,85,.7)] disabled:opacity-50 active:scale-90">
                 <span className="h-[54px] w-[54px] rounded-full border-2 border-black/30 bg-gradient-to-b from-[#ff8aa0] to-[#d1083a]" />
               </button>
@@ -315,6 +340,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
             </>
           ) : (
             <>
+              {pickButton}
               <button type="button" onClick={takePhoto} className="font-hud slant-btn bg-white px-6 pb-1.5 pt-2.5 text-[22px] font-bold text-black active:scale-95">
                 {shot ? "RETAKE" : existingPhoto ? "NEW PHOTO" : "TAKE PHOTO"}
               </button>
@@ -380,6 +406,50 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
         </div>
         </div>
       </form>
+
+      {picking && (
+        <div className="fixed inset-0 z-10 overflow-y-auto bg-[linear-gradient(180deg,#0b0620_0%,#170b30_55%,#2a0a26_100%)]" role="dialog" aria-modal="true" aria-label="Pick a ready-made fighter">
+          <div className="challenger-stripes h-2.5 w-full" aria-hidden="true" />
+          <div className="book-pages pad-x mx-auto w-full max-w-[480px] [--pad:20px] pb-[calc(env(safe-area-inset-bottom)+20px)] pt-[calc(env(safe-area-inset-top)+12px)]">
+            <div className="sheet-head flex items-start justify-between gap-3">
+              <div>
+                <p className="font-hud text-[16px] font-semibold text-[var(--accent)]">PLAYER SELECT</p>
+                <FxText className="mt-1 text-[clamp(30px,10vw,44px)]">Pick a face</FxText>
+              </div>
+              <button type="button" onClick={() => setPicking(false)} aria-label="Back" autoFocus className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-white/15 bg-black/50 active:scale-95">
+                <IconClose className="h-5 w-5" />
+              </button>
+            </div>
+            {/* One grid; on the two-page layout each half gets a page. */}
+            <div className="preset-grid mt-5 grid grid-cols-3 gap-3">
+              {[PRESETS.slice(0, Math.ceil(PRESETS.length / 2)), PRESETS.slice(Math.ceil(PRESETS.length / 2))].map((half, h) => (
+                <div key={h} className="preset-page">
+                  {half.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => pickPreset(p)}
+                      disabled={!p.src}
+                      aria-label={p.name || "Ready-made fighter"}
+                      aria-pressed={presetId === p.id}
+                      className={`relative aspect-[4/5] overflow-hidden rounded-md bg-black outline-none active:scale-95 disabled:opacity-50 ${
+                        presetId === p.id
+                          ? "shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent),0_0_24px_rgba(255,210,63,.45)]"
+                          : "shadow-[0_0_0_2px_#000,0_0_0_3px_rgba(255,255,255,.18)] enabled:hover:shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent)] focus-visible:shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent)]"
+                      }`}
+                    >
+                      <Portrait player={{ name: p.name || p.id, photoSrc: p.src }} eager />
+                      {p.name && (
+                        <span className="font-hud absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 pb-1 pt-5 text-left text-[18px] font-semibold uppercase text-white">{p.name}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

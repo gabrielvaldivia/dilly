@@ -641,6 +641,11 @@ button.rec-card:focus-visible { outline: none; background: rgba(255, 210, 63, .2
 .book .sheet-camera { display: block; grid-column: 1; }
 .book .sheet-details { display: flex; flex-direction: column; grid-column: 3; }
 .book .sheet-details > label:first-child { margin-top: 20px; }
+/* Its preset picker: one grid of faces, or half the faces on each page. */
+.preset-page { display: contents; }
+.book .preset-grid { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0; align-items: start; }
+.book .preset-page { display: grid; grid-column: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.book .preset-page:last-child { grid-column: 3; }
 
 /* Open and turned upright (spine across the middle): on the match screen
    the readout ends just above the spine and the pads start below it. */
