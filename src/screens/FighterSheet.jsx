@@ -3,7 +3,6 @@ import { FxText } from "../components/FxText.jsx";
 import { IconClose } from "../components/Icons.jsx";
 import { Portrait } from "../components/Portrait.jsx";
 import { apiFetch, photoUrl } from "../lib/api.js";
-import { PRESETS } from "../lib/presets.js";
 import { haptic, sfx } from "../lib/sfx.js";
 
 // Captured photo (sent to the portrait generator, kept as a fallback) and
@@ -13,6 +12,7 @@ const CAPTURE_H = 960;
 const CARD_W = 720;
 const CARD_H = 900;
 const NAME_MAX = 16;
+const DESCRIPTION_MAX = 280; // kept in step with api/stylize.js
 
 /** Center-crop any image/video frame to 4:5 and encode a compact JPEG. */
 function cropToJpeg(source, w, h, mirror, outW = CAPTURE_W, outH = CAPTURE_H, quality = 0.85) {
@@ -28,7 +28,7 @@ function cropToJpeg(source, w, h, mirror, outW = CAPTURE_W, outH = CAPTURE_H, qu
   return canvas.toDataURL("image/jpeg", quality);
 }
 
-/** Fit an arcade portrait (generated or preset) into the 4:5 card frame (centre crop). */
+/** Fit the square arcade portrait into the 4:5 card frame (centre crop). */
 function cardFromPortrait(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -56,8 +56,8 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   const [gen, setGen] = useState("idle"); // idle | working | done | failed
   const [genError, setGenError] = useState("");
   const [cam, setCam] = useState("off"); // off | starting | live | blocked | unsupported
-  const [picking, setPicking] = useState(false); // the preset grid is open
-  const [presetId, setPresetId] = useState(null); // which preset `shot` came from, if any
+  const [describing, setDescribing] = useState(false); // typing a description instead of using the camera
+  const [description, setDescription] = useState("");
   const [flash, setFlash] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +67,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   const captureRef = useRef(null);
   const libraryRef = useRef(null);
   const nameRef = useRef(null);
+  const descriptionRef = useRef(null);
   const requestRef = useRef(0);
   const genRef = useRef(0);
 
@@ -109,31 +110,27 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   }, [isEdit, start, stop]);
 
   useEffect(() => {
-    const onKey = (e) => {
-      if (e.key !== "Escape") return;
-      if (picking) setPicking(false);
-      else onClose();
-    };
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, picking]);
+  }, [onClose]);
 
-  const afterShot = (sound = sfx.shutter) => {
+  const afterShot = () => {
     setFlash((f) => f + 1);
-    sound();
+    sfx.shutter();
     haptic(20);
     stop();
     setCam("off");
     if (!name.trim()) window.setTimeout(() => nameRef.current?.focus(), 400);
   };
 
-  /** Turn a captured photo into the arcade portrait (server-side, ~30s). */
-  const stylize = async (photo) => {
+  /** Make the arcade portrait (server-side, ~30s) from { photo } or { description }. */
+  const stylize = async (input) => {
     const id = ++genRef.current;
     setGen("working");
     setGenError("");
     try {
-      const { image } = await apiFetch("/api/stylize", { method: "POST", body: JSON.stringify({ photo }) });
+      const { image } = await apiFetch("/api/stylize", { method: "POST", body: JSON.stringify(input) });
       const card = await cardFromPortrait(image);
       if (id !== genRef.current) return;
       setShot(card);
@@ -150,11 +147,10 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
   };
 
   const captured = (photo) => {
-    setPresetId(null);
     setRaw(photo);
     setShot(photo);
     afterShot();
-    stylize(photo);
+    stylize({ photo });
   };
 
   const snap = () => {
@@ -182,31 +178,38 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
     setGenError("");
     setRaw(null);
     setShot(null);
-    setPresetId(null);
     start();
   };
 
-  /** Use a ready-made portrait as-is: no generator, so it's done at once. */
-  const pickPreset = async (preset) => {
-    setPicking(false);
+  /** Swap the camera for the description box. Whatever's in the frame stays until a new portrait replaces it. */
+  const startDescribing = () => {
+    sfx.move();
+    stop();
+    setCam("off");
     setError("");
-    try {
-      const card = await cardFromPortrait(preset.src);
-      genRef.current++; // drop any portrait still generating from an earlier photo
-      setGen("idle");
-      setGenError("");
-      setRaw(null);
-      setShot(card);
-      setPresetId(preset.id);
-      afterShot(() => sfx.select(1));
-    } catch {
-      setError("Couldn't load that fighter. Try another one.");
-      sfx.deny();
-    }
+    setDescribing(true);
   };
 
-  const pickButton = (
-    <button type="button" onClick={() => { sfx.move(); setPicking(true); }} aria-label="Pick a ready-made fighter" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/50 active:scale-95">
+  const stopDescribing = () => {
+    setDescribing(false);
+    setError("");
+    if (gen === "failed" && !raw) { setGen("idle"); setGenError(""); } // a failed description, not a photo to retry
+    if (!shot && !isEdit) start();
+  };
+
+  const generate = () => {
+    const clean = description.trim().replace(/\s+/g, " ");
+    if (!clean) { setError("Describe your fighter first."); descriptionRef.current?.focus(); return; }
+    setError("");
+    setRaw(null); // a described portrait has no photo to fall back on
+    descriptionRef.current?.blur(); // drop the keyboard so the frame shows it powering up
+    sfx.select(1);
+    haptic(20);
+    stylize({ description: clean });
+  };
+
+  const describeButton = (
+    <button type="button" onClick={startDescribing} aria-label="Describe your fighter" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/50 active:scale-95">
       <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0116 0" />
       </svg>
@@ -288,11 +291,11 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
               <div className="absolute inset-0"><Portrait player={player} eager /></div>
             ) : !live ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#1c1238] to-black p-6 text-center">
-                {isEdit ? (
-                  <div className="absolute inset-0 opacity-70"><Portrait player={player} eager /></div>
+                {isEdit || describing ? (
+                  <div className="absolute inset-0 opacity-70"><Portrait player={player ?? { name: "" }} eager /></div>
                 ) : null}
                 <p className="font-hud relative text-[20px] font-semibold text-white/90">
-                  {cam === "blocked" ? "CAMERA ACCESS BLOCKED" : cam === "unsupported" ? "LIVE CAMERA UNAVAILABLE" : isEdit ? "" : "WARMING UP CAMERA…"}
+                  {describing || isEdit ? "" : cam === "blocked" ? "CAMERA ACCESS BLOCKED" : cam === "unsupported" ? "LIVE CAMERA UNAVAILABLE" : "WARMING UP CAMERA…"}
                 </p>
               </div>
             ) : null}
@@ -314,7 +317,7 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
               </div>
             )}
             {gen === "failed" && (
-              <div className="font-hud absolute inset-x-0 top-0 bg-[var(--p2)] px-3 pb-0.5 pt-1.5 text-center text-[16px] font-bold text-white">PORTRAIT FAILED — USING PHOTO</div>
+              <div className="font-hud absolute inset-x-0 top-0 bg-[var(--p2)] px-3 pb-0.5 pt-1.5 text-center text-[16px] font-bold text-white">{raw ? "PORTRAIT FAILED — USING PHOTO" : "PORTRAIT FAILED"}</div>
             )}
             {flash > 0 && <div key={flash} className="shutter-flash pointer-events-none absolute inset-0 bg-white" aria-hidden="true" />}
           </div>
@@ -325,10 +328,11 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
         </div>
 
         {/* Camera controls */}
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-5">
+        {!describing && (
+        <div className={`mt-6 flex flex-wrap items-center justify-center ${live && !shot ? "gap-5" : "gap-3"}`}>
           {live && !shot ? (
             <>
-              {pickButton}
+              {describeButton}
               <button type="button" onClick={snap} disabled={cam !== "live"} aria-label="Take photo" className="flex h-[78px] w-[78px] items-center justify-center rounded-full border-4 border-white bg-[var(--p2)] shadow-[0_0_0_4px_#000,0_0_30px_rgba(255,46,85,.7)] disabled:opacity-50 active:scale-90">
                 <span className="h-[54px] w-[54px] rounded-full border-2 border-black/30 bg-gradient-to-b from-[#ff8aa0] to-[#d1083a]" />
               </button>
@@ -340,27 +344,60 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
             </>
           ) : (
             <>
-              {pickButton}
-              <button type="button" onClick={takePhoto} className="font-hud slant-btn bg-white px-6 pb-1.5 pt-2.5 text-[22px] font-bold text-black active:scale-95">
-                {shot ? "RETAKE" : existingPhoto ? "NEW PHOTO" : "TAKE PHOTO"}
+              {describeButton}
+              <button type="button" onClick={takePhoto} className="font-hud slant-btn bg-white px-5 pb-1.5 pt-2.5 text-[22px] font-bold text-black active:scale-95">
+                {raw ? "RETAKE" : shot || existingPhoto ? "NEW PHOTO" : "TAKE PHOTO"}
               </button>
-              <button type="button" onClick={() => libraryRef.current?.click()} className="font-hud slant-btn bg-white/15 px-5 pb-1.5 pt-2.5 text-[22px] font-semibold text-white active:scale-95">
+              <button type="button" onClick={() => libraryRef.current?.click()} className="font-hud slant-btn bg-white/15 px-4 pb-1.5 pt-2.5 text-[22px] font-semibold text-white active:scale-95">
                 UPLOAD
               </button>
               {gen === "failed" && raw && (
-                <button type="button" onClick={() => stylize(raw)} className="font-hud slant-btn bg-[var(--accent)] px-5 pb-1.5 pt-2.5 text-[22px] font-bold text-black active:scale-95">
+                <button type="button" onClick={() => stylize({ photo: raw })} className="font-hud slant-btn bg-[var(--accent)] px-5 pb-1.5 pt-2.5 text-[22px] font-bold text-black active:scale-95">
                   TRY AGAIN
                 </button>
               )}
             </>
           )}
         </div>
+        )}
         </div>
         <input ref={captureRef} type="file" accept="image/*" capture="user" className="hidden" onChange={onFile} />
         <input ref={libraryRef} type="file" accept="image/*" className="hidden" onChange={onFile} />
 
         {/* Details page: name + save */}
         <div className="sheet-details">
+        {/* Describing replaces the camera controls; on two pages it sits above the name. */}
+        {describing && (
+          <div className="sheet-describe mt-6">
+            <label className="block">
+              <span className="font-hud text-[17px] font-semibold text-[var(--dim)]">DESCRIBE YOUR FIGHTER</span>
+              <textarea
+                ref={descriptionRef}
+                value={description}
+                onChange={(e) => setDescription(e.target.value.slice(0, DESCRIPTION_MAX))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (gen !== "working") generate(); }
+                }}
+                maxLength={DESCRIPTION_MAX}
+                rows={3}
+                autoFocus
+                enterKeyHint="go"
+                placeholder="A grizzled sea captain with a white beard and a yellow raincoat"
+                className="mt-1 block w-full resize-none rounded-md border-2 border-white/15 bg-black/60 px-4 py-3 text-[17px] leading-snug text-white outline-none placeholder:text-white/25 focus:border-[var(--accent)]"
+              />
+            </label>
+            <div className="mt-4 flex items-center justify-center gap-5">
+              <button type="button" onClick={stopDescribing} disabled={gen === "working"} aria-label="Use the camera instead" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/50 disabled:opacity-40 active:scale-95">
+                <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 8h3.5l2-3h7l2 3H21v11H3z" /><circle cx="12" cy="13" r="3.5" />
+                </svg>
+              </button>
+              <button type="button" onClick={generate} disabled={gen === "working" || !description.trim()} className="font-hud slant-btn bg-white px-6 pb-1.5 pt-2.5 text-[22px] font-bold text-black disabled:opacity-50 active:scale-95">
+                {gen === "working" ? "DRAWING…" : gen === "done" && !raw ? "REDRAW" : "GENERATE"}
+              </button>
+            </div>
+          </div>
+        )}
         <label className="mt-7 block">
           <span className="font-hud text-[17px] font-semibold text-[var(--dim)]">FIGHTER NAME</span>
           <input
@@ -406,50 +443,6 @@ export function FighterSheet({ mode, player, gameCount = 0, onClose, onSaved, on
         </div>
         </div>
       </form>
-
-      {picking && (
-        <div className="fixed inset-0 z-10 overflow-y-auto bg-[linear-gradient(180deg,#0b0620_0%,#170b30_55%,#2a0a26_100%)]" role="dialog" aria-modal="true" aria-label="Pick a ready-made fighter">
-          <div className="challenger-stripes h-2.5 w-full" aria-hidden="true" />
-          <div className="book-pages pad-x mx-auto w-full max-w-[480px] [--pad:20px] pb-[calc(env(safe-area-inset-bottom)+20px)] pt-[calc(env(safe-area-inset-top)+12px)]">
-            <div className="sheet-head flex items-start justify-between gap-3">
-              <div>
-                <p className="font-hud text-[16px] font-semibold text-[var(--accent)]">PLAYER SELECT</p>
-                <FxText className="mt-1 text-[clamp(30px,10vw,44px)]">Pick a face</FxText>
-              </div>
-              <button type="button" onClick={() => setPicking(false)} aria-label="Back" autoFocus className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-white/15 bg-black/50 active:scale-95">
-                <IconClose className="h-5 w-5" />
-              </button>
-            </div>
-            {/* One grid; on the two-page layout each half gets a page. */}
-            <div className="preset-grid mt-5 grid grid-cols-3 gap-3">
-              {[PRESETS.slice(0, Math.ceil(PRESETS.length / 2)), PRESETS.slice(Math.ceil(PRESETS.length / 2))].map((half, h) => (
-                <div key={h} className="preset-page">
-                  {half.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => pickPreset(p)}
-                      disabled={!p.src}
-                      aria-label={p.name || "Ready-made fighter"}
-                      aria-pressed={presetId === p.id}
-                      className={`relative aspect-[4/5] overflow-hidden rounded-md bg-black outline-none active:scale-95 disabled:opacity-50 ${
-                        presetId === p.id
-                          ? "shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent),0_0_24px_rgba(255,210,63,.45)]"
-                          : "shadow-[0_0_0_2px_#000,0_0_0_3px_rgba(255,255,255,.18)] enabled:hover:shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent)] focus-visible:shadow-[0_0_0_2px_#000,0_0_0_4px_var(--accent)]"
-                      }`}
-                    >
-                      <Portrait player={{ name: p.name || p.id, photoSrc: p.src }} eager />
-                      {p.name && (
-                        <span className="font-hud absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 pb-1 pt-5 text-left text-[18px] font-semibold uppercase text-white">{p.name}</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
