@@ -15,8 +15,6 @@ export default route(
 
       const state = await loadState();
       if (state.players.length >= ROSTER_MAX) throw new HttpError(400, 'The roster is full.');
-      const taken = state.players.find((p) => p.name.toLowerCase() === name.toLowerCase());
-      if (taken) throw new HttpError(409, `${taken.name} is already on the roster.`);
 
       const id = randomUUID();
       const photo = photoBytes ? await savePhoto(id, photoBytes) : null;

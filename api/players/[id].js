@@ -18,8 +18,6 @@ export default route(
       if (body.name !== undefined) {
         const name = cleanName(body.name);
         if (!name) throw new HttpError(400, 'Every fighter needs a name.');
-        const taken = state.players.find((p) => p.id !== id && p.name.toLowerCase() === name.toLowerCase());
-        if (taken) throw new HttpError(409, `${taken.name} is already on the roster.`);
         player.name = name;
       }
 
